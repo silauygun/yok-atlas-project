@@ -35,9 +35,9 @@ if df.empty:
     st.warning("Bu filtrelerle program yok.")
     st.stop()
 
-kesfet, bos, kumeler, tahmin, egilim = st.tabs([
+kesfet, bos, kumeler, tahmin, egilim, tercih = st.tabs([
     "Keşfet", "1. Dolmayan programlar", "2. Kümeler ve sıra dışılar",
-    "3. Sıra tahmini", "4. Bölüm eğilimleri"])
+    "3. Sıra tahmini", "4. Bölüm eğilimleri", "Sıramla nereye girebilirim?"])
 
 with kesfet:
     st.subheader("İllere göre ortalama doluluk")
@@ -178,3 +178,47 @@ with egilim:
             fig.update_yaxes(autorange="reversed")
             fig.update_xaxes(type="category")
             st.plotly_chart(fig, width="stretch")
+
+with tercih:
+    st.subheader("Sıramla nereye girebilirim?")
+    a, b, c = st.columns(3)
+    puan = a.selectbox("Puan türü", ["SAY", "EA", "SÖZ", "DİL", "TYT"],
+                       help="TYT: önlisans; diğerleri: lisans")
+    sira = b.number_input("Başarı sıran", min_value=1, max_value=3_000_000, value=None, step=1000)
+    iller = c.multiselect("İl (boşsa hepsi)", sorted(df["ilAdi"].dropna().unique()))
+    if sira is None:
+        st.info("Başarı sıranı yazıp Enter'a bas. Soldaki filtreler (üniversite türü, bölüm) de geçerlidir.")
+    else:
+        u = df[(df["puanTuru"] == puan) & df["basariSirasi"].notna()]
+        if iller:
+            u = u[u["ilAdi"].isin(iller)]
+        # oran: programın son yerleşen sırası / senin sıran (1'den küçükse senden iyi)
+        oran = u["basariSirasi"] / sira
+        u = u.assign(durum=pd.cut(oran, [0.85, 1.0, 1.15, 2.0], right=False,
+                                  labels=["Zorlayıcı", "Sınırda", "Daha rahat"]))
+        u = u.dropna(subset=["durum"]).sort_values("basariSirasi")
+        if u.empty:
+            st.warning("Bu aralıkta program bulunamadı; filtreleri genişlet.")
+        else:
+            # Bölümün 2023-2026 eğilimi (4. sekmedeki ölçüyle aynı, tüm veriden)
+            h = yukle()[0].dropna(subset=list(YILLAR) + ["birimGrupAdi"])
+            h = h.assign(d=np.log(h["basariSirasi"] / h["basariSirasi3"]))
+            h["d"] -= h.groupby(["seviye", "puanTuru"])["d"].transform("median")
+            g = h.groupby("birimGrupAdi")["d"].agg(["median", "count"])
+            g = g[g["count"] >= 10]["median"]
+            egim = u["birimGrupAdi"].map(g)
+            u["bolum_egilimi"] = np.select([egim < -0.05, egim > 0.05, egim.notna()],
+                                           ["↑ yükseliyor", "↓ geriliyor", "→ durağan"], "veri az")
+            sayi = u["durum"].value_counts()
+            for kolon, ad in zip(st.columns(3), ["Zorlayıcı", "Sınırda", "Daha rahat"]):
+                kolon.metric(ad, int(sayi.get(ad, 0)))
+            secim = st.radio("Göster", ["Sınırda", "Zorlayıcı", "Daha rahat"], horizontal=True)
+            st.dataframe(
+                u[u["durum"] == secim][["universiteAdi", "birimAdi", "ilAdi", "kontenjan",
+                                        "basariSirasi", "bolum_egilimi"]],
+                hide_index=True, width="stretch",
+                column_config={"universiteAdi": "Üniversite", "birimAdi": "Program", "ilAdi": "İl",
+                               "kontenjan": "Kontenjan", "basariSirasi": "2026 son sıra",
+                               "bolum_egilimi": "Bölüm eğilimi"})
+        st.caption("2026 yerleştirme sonuçlarına göredir, gelecek yıl için garanti değildir. "
+                   "Özel koşulları ÖSYM kılavuzundan kontrol et. Sırası oluşmayan programlar listede yoktur.")
