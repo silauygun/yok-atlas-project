@@ -1,4 +1,6 @@
 """Çalıştırma (proje kök klasöründen): python -m streamlit run app/app.py"""
+import json
+
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -35,9 +37,10 @@ if df.empty:
     st.warning("Bu filtrelerle program yok.")
     st.stop()
 
-kesfet, bos, kumeler, tahmin, egilim, tercih = st.tabs([
+kesfet, bos, kumeler, tahmin, egilim, tercih, harita, doluluk_t, grup = st.tabs([
     "Keşfet", "1. Dolmayan programlar", "2. Kümeler ve sıra dışılar",
-    "3. Sıra tahmini", "4. Bölüm eğilimleri", "Sıramla nereye girebilirim?"])
+    "3. Sıra tahmini", "4. Bölüm eğilimleri", "Sıramla nereye girebilirim?",
+    "Türkiye haritası", "Doluluk tahmini", "Üniversite ve bölüm kümeleri"])
 
 with kesfet:
     st.subheader("İllere göre ortalama doluluk")
@@ -226,3 +229,92 @@ with tercih:
                                "bolum_egilimi": "Bölüm eğilimi"})
         st.caption("2026 yerleştirme sonuçlarına göredir, gelecek yıl için garanti değildir. "
                    "Özel koşulları ÖSYM kılavuzundan kontrol et. Sırası oluşmayan programlar listede yoktur.")
+
+
+@st.cache_data
+def yukle_ek():
+    geo = json.load(open(f"{F}/tr_iller.json", encoding="utf-8"))
+    return (pd.read_parquet(f"{F}/ek.parquet"), geo, pd.read_csv(f"{F}/doluluk_metrik.csv"),
+            pd.read_csv(f"{F}/universite_kume.csv"), pd.read_csv(f"{F}/bolum_kume.csv"))
+
+
+ek, geo, d_metrik, uni_kume, bolum_kume = yukle_ek()
+tam = df.merge(ek, on="kilavuzKodu", how="left")
+
+with harita:
+    st.subheader("İl bazlı eğilimler")
+    olcu = st.radio("Gösterge", ["Doluluk (2026)", "Dolmayan program oranı (2026)",
+                                 "Kontenjan değişimi (2023-2026)", "Sıra değişimi (2023-2026)"],
+                    horizontal=True)
+    h = tam.assign(dolmayan=(tam["doluluk"] < 1).where(tam["doluluk"].notna()).astype(float))
+    if olcu.startswith("Kontenjan"):
+        # Yalnız iki yılda da açık olan programlar karşılaştırılır
+        h = h.dropna(subset=["gk3"])
+        o = h.groupby("ilAdi")[["kontenjan", "gk3"]].sum()
+        deger, adet = (o["kontenjan"] / o["gk3"] - 1), h.groupby("ilAdi").size()
+        renk, not_ = "RdBu", "Mavi: kontenjan artmış, kırmızı: azalmış."
+    elif olcu.startswith("Sıra"):
+        h = h.dropna(subset=["basariSirasi", "basariSirasi3"])
+        h = h.assign(d=np.log(h["basariSirasi"] / h["basariSirasi3"]))
+        h["d"] -= h.groupby(["seviye", "puanTuru"])["d"].transform("median")
+        deger, adet = 1 - np.exp(h.groupby("ilAdi")["d"].median()), h.groupby("ilAdi").size()
+        renk, not_ = "RdBu", "Mavi: ildeki programların sırası genele göre iyileşmiş."
+    else:
+        sutun = "doluluk" if olcu.startswith("Doluluk") else "dolmayan"
+        deger, adet = h.groupby("ilAdi")[sutun].mean(), h.groupby("ilAdi").size()
+        renk = ["#C6DBEF", "#08306B"] if sutun == "doluluk" else ["#FDD0A2", "#7F2704"]
+        not_ = "Koyu renk daha yüksek değeri gösterir."
+    m = pd.DataFrame({"deger": deger, "program": adet}).dropna().reset_index()
+    m = m[m["ilAdi"].isin([f["properties"]["name"] for f in geo["features"]])]
+    if m.empty:
+        st.info("Bu seçimde haritada gösterilecek il yok.")
+    else:
+        fig = px.choropleth_map(
+            m, geojson=geo, locations="ilAdi", featureidkey="properties.name", color="deger",
+            color_continuous_scale=renk, map_style="white-bg", center={"lat": 39.0, "lon": 35.3},
+            zoom=4.6, height=520, hover_data={"program": True, "deger": ":.1%"},
+            color_continuous_midpoint=0 if renk == "RdBu" else None,
+            labels={"deger": "Değer", "ilAdi": "İl", "program": "Program"})
+        fig.update_traces(marker_line_color="#666666", marker_line_width=0.6)
+        fig.update_layout(margin={"l": 0, "r": 0, "t": 0, "b": 0},
+                          coloraxis_colorbar_tickformat=".0%")
+        st.plotly_chart(fig, width="stretch")
+        st.caption(not_ + " KKTC ve yurt dışı haritada yoktur. Sınırlar: cihadturhan/tr-geojson.")
+
+with doluluk_t:
+    st.subheader("Hangi programın boş kalacağı önceden tahmin edilebilir mi?")
+    st.dataframe(d_metrik.round(3), hide_index=True, column_config={
+        "model": "Model", "doluluk_mae": "Doluluk hatası (MAE)", "bos_kalma_auc": "Boş kalma AUC"})
+    st.caption("Girdiler yalnız tercihten önce bilinenlerdir (kontenjan, geçmiş yıl sıra ve puanları, "
+               "bölüm, il, kadro). Test üniversiteleri eğitimde yoktur.")
+    r_ = tam[tam["doluluk_bolme"] == "test"]
+    if r_.empty:
+        st.info("Bu seçimde test programı yok.")
+    else:
+        st.markdown("**Boş kalma riski en yüksek 20 program (test verisi)**")
+        st.dataframe(r_.nlargest(20, "bos_riski")[
+            ["universiteAdi", "birimAdi", "ilAdi", "bos_riski", "tahmin_doluluk", "doluluk"]],
+            hide_index=True, width="stretch", column_config={
+                "universiteAdi": "Üniversite", "birimAdi": "Program", "ilAdi": "İl",
+                "bos_riski": st.column_config.NumberColumn("Boş kalma olasılığı", format="percent"),
+                "tahmin_doluluk": st.column_config.NumberColumn("Tahmin edilen doluluk", format="percent"),
+                "doluluk": st.column_config.NumberColumn("Gerçek doluluk", format="percent")})
+
+with grup:
+    st.subheader("Üniversiteler ve bölümler nasıl kümeleniyor?")
+    ne = st.radio("Kümelenen", ["Üniversiteler", "Bölümler"], horizontal=True)
+    tablo, ad = (uni_kume, "universiteAdi") if ne == "Üniversiteler" else (bolum_kume, "birimGrupAdi")
+    tablo = tablo.assign(kume=tablo["kume"].astype(str))
+    fig = px.scatter(tablo, x="x", y="y", color="kume", hover_name=ad, height=520,
+                     hover_data={"x": False, "y": False, "program": True,
+                                 "doluluk": ":.0%", "dolmayan_orani": ":.0%"},
+                     category_orders={"kume": sorted(tablo["kume"].unique())},
+                     labels={"x": "Bileşen 1", "y": "Bileşen 2", "kume": "Küme"})
+    st.plotly_chart(fig, width="stretch")
+    st.dataframe(tablo.groupby("kume")[["program", "puan_yuzdelik", "doluluk", "dolmayan_orani",
+                                        "kontenjan", "kadro"]].mean().round(2), width="stretch")
+    st.caption(f"KMeans, silhouette = {tablo['silhouette'].iloc[0]:.2f}. Eksenler PCA ile iki boyuta "
+               "indirgenmiştir. Sol filtreler bu sekmeyi etkilemez.")
+
+st.divider()
+st.caption("Veri: YÖK Atlas 2026 tercih kılavuzu · Veri Madenciliği ve Görselleştirme dönem projesi")

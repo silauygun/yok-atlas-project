@@ -11,6 +11,7 @@ mine:
 	python analysis/mining.py
 	python analysis/model.py
 	python analysis/export.py
+	python analysis/extra.py
 	python analysis/web.py
 
 app:
