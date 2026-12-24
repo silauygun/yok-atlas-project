@@ -8,7 +8,8 @@ F = "outputs/findings"
 
 df = pd.read_parquet("data/processed/programlar.parquet")[
     ["kilavuzKodu", "seviye", "universiteAdi", "universiteTuru", "ilAdi",
-     "birimAdi", "birimGrupAdi", "puanTuru", "kontenjan", "doluluk"]]
+     "birimAdi", "birimGrupAdi", "puanTuru", "kontenjan", "doluluk",
+     "basariSirasi2", "basariSirasi3"]]
 kume = pd.read_parquet(f"{F}/kume_anomali.parquet")
 tahmin = pd.read_parquet(f"{F}/tahminler.parquet").drop(columns=["puanTuru", "universiteTuru"])
 
