@@ -181,17 +181,21 @@ with egilim:
 
 with tercih:
     st.subheader("Sıramla nereye girebilirim?")
-    a, b, c = st.columns(3)
+    a, b, c, dd = st.columns(4)
     puan = a.selectbox("Puan türü", ["SAY", "EA", "SÖZ", "DİL", "TYT"],
                        help="TYT: önlisans; diğerleri: lisans")
     sira = b.number_input("Başarı sıran", min_value=1, max_value=3_000_000, value=None, step=1000)
     iller = c.multiselect("İl (boşsa hepsi)", sorted(df["ilAdi"].dropna().unique()))
+    turler = dd.multiselect("Üniversite türü (boşsa hepsi)",
+                            sorted(df["universiteTuru"].dropna().unique()))
     if sira is None:
         st.info("Başarı sıranı yazıp Enter'a bas. Soldaki filtreler (üniversite türü, bölüm) de geçerlidir.")
     else:
         u = df[(df["puanTuru"] == puan) & df["basariSirasi"].notna()]
         if iller:
             u = u[u["ilAdi"].isin(iller)]
+        if turler:
+            u = u[u["universiteTuru"].isin(turler)]
         # oran: programın son yerleşen sırası / senin sıran (1'den küçükse senden iyi)
         oran = u["basariSirasi"] / sira
         u = u.assign(durum=pd.cut(oran, [0.85, 1.0, 1.15, 2.0], right=False,
@@ -214,10 +218,10 @@ with tercih:
                 kolon.metric(ad, int(sayi.get(ad, 0)))
             secim = st.radio("Göster", ["Sınırda", "Zorlayıcı", "Daha rahat"], horizontal=True)
             st.dataframe(
-                u[u["durum"] == secim][["universiteAdi", "birimAdi", "ilAdi", "kontenjan",
+                u[u["durum"] == secim][["universiteAdi", "universiteTuru", "birimAdi", "ilAdi", "kontenjan",
                                         "basariSirasi", "bolum_egilimi"]],
                 hide_index=True, width="stretch",
-                column_config={"universiteAdi": "Üniversite", "birimAdi": "Program", "ilAdi": "İl",
+                column_config={"universiteAdi": "Üniversite", "universiteTuru": "Tür", "birimAdi": "Program", "ilAdi": "İl",
                                "kontenjan": "Kontenjan", "basariSirasi": "2026 son sıra",
                                "bolum_egilimi": "Bölüm eğilimi"})
         st.caption("2026 yerleştirme sonuçlarına göredir, gelecek yıl için garanti değildir. "
